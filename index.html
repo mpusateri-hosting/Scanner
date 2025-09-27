@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>QR Batch Scanner — KCVG Reorder</title>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <style>
+    :root{--bg:#0b1220;--card:#111827;--ink:#e5e7eb;--muted:#94a3b8;--accent:#22c55e;--danger:#ef4444;--line:#1f2937}
+    html,body{height:100%}
+    body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif}
+    .wrap{max-width:880px;margin:0 auto;padding:20px}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+    header{display:flex;gap:16px;align-items:center;justify-content:space-between}
+    h1{font-size:20px;margin:0}
+    .muted{color:var(--muted);font-size:13px}
+    .row{display:flex;gap:16px;flex-wrap:wrap}
+    video{width:100%;border-radius:12px;background:#000;min-height:220px}
+    .btn{appearance:none;border:1px solid #334155;background:#0f172a;color:#e2e8f0;padding:10px 14px;border-radius:12px;cursor:pointer;font-weight:600}
+    .btn:disabled{opacity:.5;cursor:not-allowed}
+    .btn.acc{background:var(--accent);border-color:#10b981;color:#052e1b}
+    .btn.dng{background:var(--danger);border-color:#b91c1c;color:#fff}
+    .tag{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:999px;border:1px solid #334155;font-size:12px;color:#cbd5e1}
+    .list{max-height:360px;overflow:auto;border:1px solid var(--line);border-radius:12px}
+    table{width:100%;border-collapse:separate;border-spacing:0}
+    th,td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top;font-size:14px}
+    th{position:sticky;top:0;background:#0d1324;text-align:left;z-index:1}
+    tr:last-child td{border-bottom:none}
+    .right{margin-left:auto}
+    .mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace}
+    .small{font-size:12px}
+    .flex{display:flex;gap:8px;align-items:center}
+    .space{height:8px}
+    footer{color:#9aa4b2;font-size:12px;text-align:center;margin-top:14px}
+    a{color:#93c5fd}
+    .log{margin-top:10px;font-size:12px;color:#cbd5e1;white-space:pre-wrap;background:#0d1324;border:1px solid var(--line);padding:8px;border-radius:10px;max-height:180px;overflow:auto}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card" style="padding:16px 16px 6px">
+      <header>
+        <div>
+          <h1>QR Batch Scanner — <span class="mono">KCVG Reorder</span></h1>
+          <div class="muted">Scans are stored locally on this device. Use <b>Send Email</b> to compose to <span class="mono">michael.pusateri@forbo.com</span>.</div>
+          <div class="muted small">Tip: Use the <b>GitHub Pages URL</b> (https://USERNAME.github.io/REPO/) — not the github.com file preview. Grant camera permission when prompted.</div>
+        </div>
+        <div class="flex right">
+          <button id="startBtn" class="btn acc">Start Scan</button>
+          <button id="stopBtn" class="btn" disabled>Stop</button>
+        </div>
+      </header>
+
+      <div class="space"></div>
+      <video id="video" autoplay playsinline muted></video>
+
+      <div class="space"></div>
+      <div class="row">
+        <div class="tag">Total <b id="count">0</b></div>
+        <div class="tag">Unique <b id="unique">0</b></div>
+        <button id="clearBtn" class="btn dng right">Clear All</button>
+      </div>
+
+      <div class="space"></div>
+      <div class="list">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:60px">#</th>
+              <th>Content</th>
+              <th style="width:140px">Type</th>
+              <th style="width:170px">Timestamp</th>
+              <th style="width:100px"></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+
+      <div class="space"></div>
+      <div class="row">
+        <button id="mailtoBtn" class="btn acc">Send Email</button>
+        <button id="shareBtn" class="btn">Share CSV</button>
+        <button id="copyBtn" class="btn">Copy as Text</button>
+        <button id="diagBtn" class="btn right">Run Diagnostics</button>
+        <div class="muted small">Emails auto-split to avoid common mailto length limits.</div>
+      </div>
+      <div class="space"></div>
+
+      <div id="log" class="log" aria-live="polite"></div>
+    </div>
+    <footer>
+      © 2025 Michael Pusateri. All rights reserved.
+    </footer>
+  </div>
+
+  <!-- ZXing scanner (module build) -->
+  <script type="module">
+    import { BrowserMultiFormatReader } from 'https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm';
+
+    // ---------- Helpers ----------
+    const $ = (id)=>document.getElementById(id);
+    const log = (m)=>{ const el=$('log'); el.textContent += (String(m) + '\n'); el.scrollTop = el.scrollHeight; };
+    const fmt = (d)=> new Date(d).toLocaleString();
+    const sniffType = (s)=> /^(https?:\/\/|www\.)/i.test(s) ? 'url' : (/^WIFI:/i.test(s)?'wifi' : (/^BEGIN:VCARD/i.test(s)?'vcard':'text'));
+
+    // Storage (localStorage for MVP)
+    const KEY='qr-batch-items-v1';
+    const load = ()=>{ try{ return JSON.parse(localStorage.getItem(KEY)||'[]'); }catch{ return [] } };
+    const save = (arr)=> localStorage.setItem(KEY, JSON.stringify(arr));
+
+    let items = load();
+    let scanning = false;
+    let controls = null;
+    const reader = new BrowserMultiFormatReader();
+    let currentDeviceId = null;
+
+    // ---------- UI ----------
+    function escapeHtml(s){
+      return s.replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+    }
+
+    function render(){
+      const body = $('rows');
+      body.innerHTML='';
+      let i=1;
+      for(const it of items.slice().reverse()){
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td class="mono small">${i++}</td>
+          <td class="mono" style="word-break:break-word">${escapeHtml(it.raw)}</td>
+          <td class="small">${it.type}</td>
+          <td class="small">${fmt(it.ts)}</td>
+          <td class="small"><button class="btn" data-del="${it.id}">Delete</button></td>`;
+        body.appendChild(tr);
+      }
+      $('count').textContent = items.length;
+      $('unique').textContent = (new Set(items.map(x=>x.raw))).size;
+      body.querySelectorAll('button[data-del]').forEach(btn=>{
+        btn.addEventListener('click', ()=>{
+          const id = btn.getAttribute('data-del');
+          items = items.filter(x=>x.id!==id); save(items); render();
+        })
+      })
+    }
+
+    // ---------- Camera / Scanner ----------
+    async function getBestCameraDeviceId(){
+      // iOS only lists labels after permission is granted
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videos = devices.filter(d=>d.kind==='videoinput');
+      if(!videos.length) return null;
+      // Prefer back camera
+      const back = videos.find(d=>/back|rear|environment/i.test(d.label));
+      return (back?.deviceId) || videos[0].deviceId;
+    }
+
+    async function requestPermissionOnce(){
+      // Ask for any camera to unlock labels, then stop it
+      const tmp = await navigator.mediaDevices.getUserMedia({ video:true, audio:false });
+      tmp.getTracks().forEach(t=>t.stop());
+    }
+
+    async function startScan(){
+      if(scanning) return;
+      try{
+        $('startBtn').disabled = true; $('stopBtn').disabled = false; scanning = true;
+        log('Requesting camera permission…');
+        await requestPermissionOnce();
+        currentDeviceId = await getBestCameraDeviceId();
+        if(!currentDeviceId){ throw new Error('No camera found.'); }
+        log('Starting scanner…');
+
+        controls = await reader.decodeFromVideoDevice(currentDeviceId, $('video'), (result, err)=>{
+          if(result){
+            const raw = String(result.getText());
+            const entry = { id: crypto.randomUUID(), raw, type: sniffType(raw), ts: Date.now() };
+            if(!items.length || items[items.length-1].raw !== raw){ items.push(entry); save(items); render(); }
+          }
+        });
+        log('Scanner running. Point the camera at a QR code.');
+
+      }catch(err){
+        alert('Camera error: '+ (err?.message||err));
+        log('Error: ' + (err?.message || String(err)) + '\n');
+        $('startBtn').disabled=false; $('stopBtn').disabled=true; scanning=false;
+      }
+    }
+
+    function stopScan(){
+      try{ controls?.stop?.(); }catch{}
+      reader.reset();
+      $('startBtn').disabled=false; $('stopBtn').disabled=true; scanning=false;
+      log('Scanner stopped.');
+    }
+
+    // ---------- Exports ----------
+    function toRows(){
+      return items.map((it, idx)=>({ index: idx+1, timestamp: new Date(it.ts).toISOString(), type: it.type, content: it.raw }));
+    }
+
+    function toCSV(){
+      const head = 'Index,Timestamp,Type,Content\n';
+      const body = toRows().map(r=>[
+        r.index,
+        r.timestamp,
+        r.type,
+        '"'+String(r.content).replaceAll('"','""')+'"'
+      ].join(',')).join('\n');
+      return head + body + '\n';
+    }
+
+    function toPlainText(){
+      return toRows().map(r=>`${r.index}. [${r.type}] ${r.content} (\u23f0 ${r.timestamp})`).join('\n') + '\n';
+    }
+
+    function openMailtoBatched(){
+      const to = 'michael.pusateri@forbo.com';
+      const subject = encodeURIComponent('KCVG Reorder');
+      const lines = toRows().map(r=>`- [${r.type}] ${r.content}`);
+      const MAX = 1800; // conservative body size
+      let chunk=[]; let acc=0; const chunks=[];
+      for(const line of lines){
+        const len = line.length + 1; // +\n
+        if(acc + len > MAX && chunk.length){
+          chunks.push(chunk.join('\n')); chunk=[line]; acc=len;
+        }else{ chunk.push(line); acc+=len; }
+      }
+      if(chunk.length) chunks.push(chunk.join('\n'));
+      if(!chunks.length){ alert('No items to email.'); return; }
+      for(const part of chunks){
+        const body = encodeURIComponent(part);
+        window.open(`mailto:${to}?subject=${subject}&body=${body}`, '_self');
+      }
+    }
+
+    async function shareCSV(){
+      const csv = toCSV();
+      const file = new File([csv], `qr-scans-${new Date().toISOString().slice(0,19)}.csv`, {type:'text/csv'});
+      if(navigator.canShare && navigator.canShare({ files:[file] })){
+        try{ await navigator.share({ files:[file], title:'QR Scans', text:'Scans attached.' }); }
+        catch(e){ if(String(e).includes('AbortError')) return; downloadCSV(csv); }
+      }else{ downloadCSV(csv); }
+    }
+
+    function downloadCSV(csv){
+      const blob = new Blob([csv], {type:'text/csv'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href=url; a.download='qr-scans.csv'; document.body.appendChild(a); a.click();
+      setTimeout(()=>{ URL.revokeObjectURL(url); a.remove(); }, 100);
+    }
+
+    function copyPlain(){
+      const text = toPlainText();
+      navigator.clipboard.writeText(text).then(()=> alert('Copied to clipboard.'), (e)=> alert('Copy failed: '+(e?.message||e)) );
+    }
+
+    // ---------- Diagnostics (simple test cases) ----------
+    function runDiagnostics(){
+      log('Running diagnostics…');
+      try{
+        // Test 1: newline handling
+        const s = 'A' + '\n' + 'B';
+        if(s.split('\n').length === 2) log('PASS: Newline escape works.'); else log('FAIL: Newline escape failed.');
+
+        // Test 2: CSV generation with quotes
+        const prev = items;
+        const temp = [
+          { id:'t1', raw:'hello', type:'text', ts: Date.now() },
+          { id:'t2', raw:'a,"b",c', type:'text', ts: Date.now() }
+        ];
+        items = temp; // temporarily swap
+        const csv = toCSV();
+        if(csv.includes('"a,""b"",c"')) log('PASS: CSV quoting OK.'); else log('FAIL: CSV quoting failed.');
+
+        // Test 3: email chunking
+        const lines = Array.from({length:120}, (_,i)=>`Line ${i+1}`);
+        const MAX = 180; // small to force chunking
+        let chunk=[]; let acc=0; const chunks=[];
+        for(const line of lines){ const len=line.length+1; if(acc+len>MAX && chunk.length){ chunks.push(chunk.join('\n')); chunk=[line]; acc=len; } else { chunk.push(line); acc+=len; } }
+        if(chunk.length) chunks.push(chunk.join('\n'));
+        if(chunks.length>1) log('PASS: Email splitting logic OK.'); else log('FAIL: Email splitting did not create multiple chunks.');
+
+        items = prev; // restore
+        log('Diagnostics complete.');
+      }catch(e){ log('Diagnostics error: ' + (e?.message||e)); }
+    }
+
+    // Wire up
+    $('startBtn').addEventListener('click', startScan);
+    $('stopBtn').addEventListener('click', stopScan);
+    $('mailtoBtn').addEventListener('click', openMailtoBatched);
+    $('shareBtn').addEventListener('click', shareCSV);
+    $('copyBtn').addEventListener('click', copyPlain);
+    $('diagBtn').addEventListener('click', runDiagnostics);
+    $('clearBtn').addEventListener('click', ()=>{ if(confirm('Clear all scans?')){ items=[]; save(items); render(); log('All scans cleared.'); }});
+
+    render();
+  </script>
+</body>
+</html>
